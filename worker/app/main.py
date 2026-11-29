@@ -157,8 +157,6 @@ async def annotate(body:dict,user=Depends(current_user)):
         tasks=await rest("GET","annotation_tasks",token=user["token"],params={"select":"id","id":f"eq.{body['annotation_task_id']}","limit":"1"})
         if not tasks: raise HTTPException(404,"Annotation task not found.")
         randomized=bool(body.get("randomized_order",False)); winner=body["winner"]
-        if body.get("display_order_randomized"):
-            winner={"a":"b" if randomized else "a","b":"a" if randomized else "b","tie":"tie","neither":"neither"}[winner]
         row={"annotation_task_id":body["annotation_task_id"],"response_a_id":body["response_a_id"],"response_b_id":body["response_b_id"],"winner":winner,"rationale":str(body.get("rationale",""))[:5000],"annotator_id":user["id"],"randomized_order":randomized}
         saved=await rest("POST","preference_pairs",token=user["token"],body=row)
         await rest("PATCH","annotation_tasks",token=user["token"],params={"id":f"eq.{body['annotation_task_id']}"},body={"status":"completed"})
@@ -272,6 +270,7 @@ async def process_run(job:dict):
                     winner={"x":"b" if swap else "a","y":"a" if swap else "b","tie":"tie","neither":"neither"}[w]
                     await rest("POST","pairwise_judge_decisions",admin=True,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"response_a_id":a["id"],"response_b_id":b["id"],"judge_model":j["model"],"winner":winner,"rationale":str(d.get("rationale",""))[:5000],"scores":d.get("scores",{})})
                 except Exception: logger.warning("Pairwise judge failed for case %s",case["id"])
+            await rest("POST","annotation_tasks",admin=True,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"created_by":run["created_by"]})
             done+=1
             await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"completed_cases":done})
         await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"completed","completed_at":"now()"})
