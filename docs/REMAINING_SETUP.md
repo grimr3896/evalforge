@@ -35,7 +35,7 @@ Provider IDs, API key types, model access and quotas must be checked against the
 - Supabase email/password authentication and workspace management.
 - CSV, JSON and JSONL dataset ingestion (10 MB and 5,000 row limits).
 - Model registry with server-side provider credentials.
-- Durable queued evaluations, job claim and stale-lease recovery.
+- Queued evaluation records with request-triggered processing, job claim and stale-lease recovery.
 - Model response persistence, latency, token usage and optional per-model cost estimation.
 - Blind randomized AI pairwise judge decisions and numeric scores.
 - Automatic human annotation task creation, side-by-side review and preference capture.
