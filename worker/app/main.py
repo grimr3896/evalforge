@@ -1,4 +1,5 @@
 import asyncio, csv, io, json, logging, re, secrets
+from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Header, Depends, UploadFile, File, Form
@@ -154,8 +155,11 @@ async def run_detail(run_id:str,user=Depends(current_user)):
 async def annotate(body:dict,user=Depends(current_user)):
     if any(not body.get(k) for k in ("annotation_task_id","response_a_id","response_b_id","winner")) or body["winner"] not in {"a","b","tie","neither"}: raise HTTPException(400,"Provide task, both response IDs, and winner (a/b/tie/neither).")
     try:
-        tasks=await rest("GET","annotation_tasks",token=user["token"],params={"select":"id","id":f"eq.{body['annotation_task_id']}","limit":"1"})
+        tasks=await rest("GET","annotation_tasks",token=user["token"],params={"select":"id,evaluation_case_id","id":f"eq.{body['annotation_task_id']}","limit":"1"})
         if not tasks: raise HTTPException(404,"Annotation task not found.")
+        task_case=tasks[0]["evaluation_case_id"]
+        valid_responses=await rest("GET","model_responses",token=user["token"],params={"select":"id","id":f"in.({body['response_a_id']},{body['response_b_id']})","evaluation_case_id":f"eq.{task_case}"})
+        if len(valid_responses)!=2: raise HTTPException(400,"Both selected responses must belong to this annotation task.")
         randomized=bool(body.get("randomized_order",False)); winner=body["winner"]
         row={"annotation_task_id":body["annotation_task_id"],"response_a_id":body["response_a_id"],"response_b_id":body["response_b_id"],"winner":winner,"rationale":str(body.get("rationale",""))[:5000],"annotator_id":user["id"],"randomized_order":randomized}
         saved=await rest("POST","preference_pairs",token=user["token"],body=row)
@@ -243,7 +247,7 @@ async def process_run(job:dict):
         run=runs[0]; cfg=run.get("config") or {}; mids=cfg.get("model_config_ids",[])
         models=await rest("GET","model_configs",admin=True,params={"select":"*","id":f"in.({','.join(mids)})","is_enabled":"eq.true"})
         cases=await rest("GET","evaluation_cases",admin=True,params={"select":"*","run_id":f"eq.{run_id}","order":"case_index.asc"})
-        await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"running","started_at":"now()"})
+        await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"running","started_at":datetime.now(timezone.utc).isoformat()})
         done=0
         for case in cases:
             responses=[]
@@ -269,11 +273,21 @@ async def process_run(job:dict):
                     if w not in {"x","y","tie","neither"}: raise ValueError()
                     winner={"x":"b" if swap else "a","y":"a" if swap else "b","tie":"tie","neither":"neither"}[w]
                     await rest("POST","pairwise_judge_decisions",admin=True,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"response_a_id":a["id"],"response_b_id":b["id"],"judge_model":j["model"],"winner":winner,"rationale":str(d.get("rationale",""))[:5000],"scores":d.get("scores",{})})
+                    raw_scores=d.get("scores") or {}
+                    score_x=raw_scores.get("X",raw_scores.get("x")); score_y=raw_scores.get("Y",raw_scores.get("y"))
+                    score_a,score_b=(score_y,score_x) if swap else (score_x,score_y)
+                    score_rows=[]
+                    for response_id,score in ((a["id"],score_a),(b["id"],score_b)):
+                        try:
+                            numeric=float(score)
+                            if 1 <= numeric <= 5: score_rows.append({"response_id":response_id,"judge_model":j["model"],"overall_score":numeric,"labels":{"dimension":"pairwise_overall"}})
+                        except (TypeError,ValueError): pass
+                    if score_rows: await rest("POST","judge_scores",admin=True,body=score_rows)
                 except Exception: logger.warning("Pairwise judge failed for case %s",case["id"])
             await rest("POST","annotation_tasks",admin=True,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"created_by":run["created_by"]})
             done+=1
             await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"completed_cases":done})
-        await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"completed","completed_at":"now()"})
+        await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"completed","completed_at":datetime.now(timezone.utc).isoformat()})
         await rest("PATCH","evaluation_jobs",admin=True,params={"id":f"eq.{job['id']}"},body={"status":"completed","finished_at":"now()"})
     except Exception:
         logger.exception("Evaluation run %s failed",run_id)
