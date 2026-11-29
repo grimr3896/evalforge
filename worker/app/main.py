@@ -318,5 +318,5 @@ async def process_run(job:dict):
         await rest("PATCH","evaluation_jobs",admin=True,params={"id":f"eq.{job['id']}"},body={"status":"completed","finished_at":"now()"})
     except Exception:
         logger.exception("Evaluation run %s failed",run_id)
-        await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"failed","error_message":"Evaluation worker failed.","completed_at":"now()"})
+        await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"failed","error_message":"Evaluation worker failed.","completed_at":datetime.now(timezone.utc).isoformat()})
         await rest("PATCH","evaluation_jobs",admin=True,params={"id":f"eq.{job['id']}"},body={"status":"failed","last_error":"Evaluation worker failed.","finished_at":"now()"})
