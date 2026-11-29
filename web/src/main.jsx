@@ -12,6 +12,7 @@ function App(){
  useEffect(()=>{supabase.auth.getSession().then(x=>setSession(x.data.session));const x=supabase.auth.onAuthStateChange((_e,s)=>setSession(s));return()=>x.data.subscription.unsubscribe();},[]);
  useEffect(()=>{if(!session)return;(async()=>{try{let list=await api("/v1/workspaces");if(!list.length){let w=await api("/v1/workspaces",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:"My workspace"})});list=[w];}setWs(list);setWid(list[0].id);}catch(e){setError(e.message)}})();},[session]);
  useEffect(()=>{if(wid)refresh(wid).catch(e=>setError(e.message));},[wid]);
+ useEffect(()=>{if(!wid||tab!=="Runs")return;const timer=setInterval(()=>refresh(wid).catch(e=>setError(e.message)),5000);return()=>clearInterval(timer);},[wid,tab]);
  const auth=async(e)=>{e.preventDefault();setError("");try{const x=mode==="signin"?await supabase.auth.signInWithPassword({email,password}):await supabase.auth.signUp({email,password});if(x.error)throw x.error;}catch(e){setError(e.message)}};
  const addWorkspace=async()=>{try{const w=await api("/v1/workspaces",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})});setWs(ws.concat(w));setWid(w.id)}catch(e){setError(e.message)}};
  const upload=async()=>{if(!file)return;let f=new FormData();f.append("workspace_id",wid);f.append("name",dsname);f.append("file",file);try{await api("/v1/datasets",{method:"POST",body:f});await refresh(wid);setFile(null)}catch(e){setError(e.message)}};
