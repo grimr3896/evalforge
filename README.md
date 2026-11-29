@@ -57,16 +57,7 @@ No representative benchmark has been published yet. To produce meaningful result
 - Human-versus-judge Cohen's kappa and the number of paired annotations
 - A short analysis of disagreements and limitations
 
-## CV project summary
-
-**EvalForge — LLM Evaluation & Preference Annotation Platform**  
-React 19, Vite, FastAPI, Supabase/PostgreSQL (RLS), n8n, GitHub Actions
-
-- Built a full-stack workspace for dataset-driven LLM comparisons, capturing model responses, latency, token usage and configurable cost estimates.
-- Implemented blind randomized pairwise AI judging and human A/B preference annotation, including tie and neither-preferred outcomes.
-- Added Cohen's kappa analysis to measure agreement between human annotations and AI judge decisions, plus workspace-scoped JSONL preference-pair export.
-- Integrated provider adapters, Supabase authentication and Row Level Security, PII redaction utilities, document parsing, CI and deploy workflows.
-
+- 
 ## Repository layout
 
 - `web/` — React + Vite frontend.
