@@ -167,7 +167,7 @@ async def annotate(body:dict,user=Depends(current_user)):
             winner={"a":"b","b":"a","tie":"tie","neither":"neither"}[winner]
         row={"annotation_task_id":body["annotation_task_id"],"response_a_id":response_a_id,"response_b_id":response_b_id,"winner":winner,"rationale":str(body.get("rationale",""))[:5000],"annotator_id":user["id"],"randomized_order":randomized}
         saved=await rest("POST","preference_pairs",token=user["token"],body=row)
-        await rest("PATCH","annotation_tasks",token=user["token"],params={"id":f"eq.{body['annotation_task_id']}"},body={"status":"completed"})
+        await rest("PATCH","annotation_tasks",token=user["token"],params={"id":f"eq.{body['annotation_task_id']}"},body={"status":"completed","completed_at":datetime.now(timezone.utc).isoformat()})
         return saved[0]
     except DBError as e: db_error(e)
 
@@ -177,7 +177,7 @@ async def next_annotation(workspace_id:str,user=Depends(current_user)):
         tasks=await rest("GET","annotation_tasks",token=user["token"],params={"select":"id,evaluation_case_id,status","workspace_id":f"eq.{workspace_id}","status":"in.(pending,in_progress)","order":"created_at.asc","limit":"50"})
         for task in tasks:
             case=await rest("GET","evaluation_cases",token=user["token"],params={"select":"id,prompt,reference_answer","id":f"eq.{task['evaluation_case_id']}","limit":"1"})
-            responses=await rest("GET","model_responses",token=user["token"],params={"select":"id,response_text,model_config_id,model_configs(display_name)","evaluation_case_id":f"eq.{task['evaluation_case_id']}","status":"eq.success"})
+            responses=await rest("GET","model_responses",token=user["token"],params={"select":"id,response_text,model_config_id,model_configs(display_name)","evaluation_case_id":f"eq.{task['evaluation_case_id']}","status":"eq.success","order":"model_config_id.asc"})
             if case and len(responses)>=2:
                 swap=bool(secrets.randbits(1)); ordered=responses[:2]
                 if swap: ordered.reverse()
@@ -272,7 +272,7 @@ async def process_run(job:dict):
         runs=await rest("GET","evaluation_runs",admin=True,params={"select":"*","id":f"eq.{run_id}","limit":"1"})
         if not runs: raise RuntimeError("Evaluation run missing.")
         run=runs[0]; cfg=run.get("config") or {}; mids=cfg.get("model_config_ids",[])
-        models=await rest("GET","model_configs",admin=True,params={"select":"*","id":f"in.({','.join(mids)})","is_enabled":"eq.true"})
+        models=await rest("GET","model_configs",admin=True,params={"select":"*","id":f"in.({','.join(mids)})","is_enabled":"eq.true","order":"id.asc"})
         cases=await rest("GET","evaluation_cases",admin=True,params={"select":"*","run_id":f"eq.{run_id}","order":"case_index.asc"})
         await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"running","started_at":datetime.now(timezone.utc).isoformat()})
         done=0
