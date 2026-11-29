@@ -250,8 +250,8 @@ async def redact_pii(body:dict,user=Depends(current_user)):
             return {"redacted_text":clean,"method":"gliner2-pii","entities_redacted":len(valid)}
         except Exception:
             logger.warning("GLiNER PII request failed; using local fallback.")
-    clean=re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}","[EMAIL]",text_in)
-    clean=re.sub(r"(?<!\\w)(?:\\+?\\d[\\d\\s().-]{7,}\\d)(?!\\w)","[PHONE]",clean)
+    clean=re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}","[EMAIL]",text_in)
+    clean=re.sub(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)","[PHONE]",clean)
     return {"redacted_text":clean,"method":"local-regex-fallback","entities_redacted":int(clean!=text_in)}
 
 @app.post("/v1/parse/document")
