@@ -198,7 +198,9 @@ async def kappa(workspace_id:str,user=Depends(current_user)):
 @app.get("/v1/exports/preference-pairs.jsonl")
 async def export_pairs(workspace_id:str,user=Depends(current_user)):
     try:
-        pairs=await rest("GET","preference_pairs",token=user["token"],params={"select":"*","order":"created_at.asc","limit":"10000"})
+        tasks=await rest("GET","annotation_tasks",token=user["token"],params={"select":"id","workspace_id":f"eq.{workspace_id}","limit":"10000"})
+        task_ids=[t["id"] for t in tasks]
+        pairs=await rest("GET","preference_pairs",token=user["token"],params={"select":"*","annotation_task_id":f"in.({','.join(task_ids)})","order":"created_at.asc","limit":"10000"}) if task_ids else []
         body="".join(json.dumps(x,ensure_ascii=False)+"\n" for x in pairs)
         return StreamingResponse(iter([body]),media_type="application/x-ndjson",headers={"Content-Disposition":"attachment; filename=evalforge-preference-pairs.jsonl"})
     except DBError as e: db_error(e)
