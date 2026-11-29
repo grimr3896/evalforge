@@ -7,8 +7,9 @@ def provider_config(name:str):
     if key in {"glm","zhipu","zai"}: return settings.glm_base_url,settings.glm_api_key,settings.glm_model
     if key in {"openai","openai_compatible","custom","nvidia"}: return settings.model_api_base_url,settings.model_api_key,settings.model_id
     raise ProviderError(f"Unsupported provider: {name}")
-async def generate(provider:str,model:str|None,messages:list[dict],temperature:float,max_tokens:int):
-    base,key,default_model=provider_config(provider)
+async def generate(provider:str,model:str|None,messages:list[dict],temperature:float,max_tokens:int,base_url:str|None=None,api_key:str|None=None):
+    default_base,default_key,default_model=provider_config(provider)
+    base=base_url or default_base; key=api_key or default_key
     if not base or not key: raise ProviderError(f"Provider '{provider}' is not configured on the worker.")
     if not (model or default_model): raise ProviderError(f"No model ID configured for provider '{provider}'.")
     payload={"model":model or default_model,"messages":messages,"temperature":temperature,"max_tokens":max_tokens}
