@@ -1,32 +1,36 @@
-# Deployment status and setup
+# Deployment guide
 
-## Services already provisioned
-- Vercel frontend project: EvalForge.
-- Supabase project: EvalForge.
-- Railway service: evalforge-worker.
+## Frontend (Vercel)
+- Project root: `web`
+- Framework: Vite
+- Build: `npm run build`
+- Output: `dist`
+- Environment variables: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_API_URL`.
 
-Provisioning a service is not the same as deploying application source. Connect this repository to the Railway service and configure its root directory as `worker` (or deploy with the Dockerfile in that directory). Set the start command to `uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
+## Worker (Railway)
+- Repository: `grimr3896/evalforge`
+- Root directory: `worker`
+- Dockerfile: `Dockerfile`
+- Health check: `/health`
+- Start command: `sh -c 'exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}'`.
 
-## Railway variables
-Set secrets in Railway Variables, never in Git:
-- `MINIMAX_API_KEY`
-- `GLM_API_KEY`
-- `SUPABASE_URL`
-- `SUPABASE_SERVICE_ROLE_KEY` (server only; never expose to browser)
-- Optional `MODEL_API_BASE_URL`, `MODEL_API_KEY`, `MODEL_ID`
-- Optional `NVIDIA_GLINER2_PII_API_KEY`, `NVIDIA_NEMOTRON_PARSE_API_KEY`
+Set provider keys and `SUPABASE_SERVICE_ROLE_KEY` in Railway Variables only. The service-role key is required by the background worker and must never be exposed to the browser.
 
-Also set `ALLOWED_ORIGINS` to the exact Vercel origin.
+## Supabase
+- Project URL: `https://mdavbdhjgrobpolmnmdt.supabase.co`
+- Apply the ordered SQL migrations in `supabase/migrations` to a fresh project.
+- Current deployed project already has the migrations applied.
+- RLS and analytics views use invoker permissions.
 
-## Health checks
-- `GET /health`: process liveness.
-- `GET /ready`: provider/persistence configuration status.
-- `GET /v1/providers`: configured provider list.
+## Smoke tests
+- `GET /health` checks process liveness.
+- `GET /ready` reports Auth and worker persistence configuration.
+- `GET /v1/providers` reports configured model providers.
+- GitHub Actions runs backend import/metric tests and a Vite production build on each push.
 
-## API smoke test
-```bash
-curl https://YOUR-WORKER-DOMAIN/health
-```
-
-## Important current limitations
-This first worker commit provides synchronous model calls and a blind pairwise judge endpoint. It does not yet implement dataset ingestion, durable evaluation jobs, Supabase writes, authentication, PII redaction, Nemotron parsing, usage-based cost accounting, or the complete web UI. Do not treat it as production-ready until those are implemented and tested. Verify the model IDs and provider API compatibility against the provider accounts before production use.
+## Operational cautions
+- Verify provider model IDs and account entitlements before paid tests.
+- GLiNER2 endpoint fallback is regex-based if hosted inference fails; it is not a guarantee of complete PII detection.
+- Nemotron 3.5 Parse accepts a single PNG/JPEG page image; PDFs need page rendering first.
+- Configure per-model input/output token prices before interpreting cost estimates.
+- Add rate limiting, user quotas and audit/alerting before public launch.
