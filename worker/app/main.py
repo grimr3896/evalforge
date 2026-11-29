@@ -51,8 +51,8 @@ async def health(): return {"status":"ok","service":"evalforge-worker","version"
 
 @app.get("/ready")
 async def ready():
-    checks={"supabase_auth":bool(settings.supabase_url and settings.supabase_anon_key),"worker_persistence":bool(settings.supabase_url and settings.supabase_service_role_key),"minimax":bool(settings.minimax_api_key),"glm":bool(settings.glm_api_key),"custom_provider":bool(settings.model_api_key and settings.model_api_base_url and settings.model_id)}
-    return {"status":"ready" if checks["supabase_auth"] and checks["worker_persistence"] else "degraded","checks":checks}
+    checks={"supabase_auth":bool(settings.supabase_url and settings.supabase_anon_key),"user_scoped_execution":True,"background_service_role":bool(settings.supabase_service_role_key),"minimax":bool(settings.minimax_api_key),"glm":bool(settings.glm_api_key),"custom_provider":bool(settings.model_api_key and settings.model_api_base_url and settings.model_id)}
+    return {"status":"ready" if checks["supabase_auth"] else "degraded","checks":checks}
 
 @app.get("/v1/providers")
 async def providers():
@@ -129,8 +129,9 @@ async def create_run(body:dict,user=Depends(current_user)):
         cases=[{"run_id":run["id"],"dataset_item_id":x.get("id"),"prompt":x["prompt"],"reference_answer":x.get("reference_answer"),"case_index":i} for i,x in enumerate(items) if x.get("prompt")]
         await rest("POST","evaluation_cases",token=user["token"],body=cases)
         await rest("POST","evaluation_run_models",token=user["token"],body=[{"run_id":run["id"],"model_config_id":mid} for mid in model_ids])
-        await rest("POST","evaluation_jobs",token=user["token"],body={"run_id":run["id"],"requested_by":user["id"]})
-        return {"run":run,"queued_cases":len(cases),"models":len(model_ids)}
+        jobs=await rest("POST","evaluation_jobs",token=user["token"],body={"run_id":run["id"],"requested_by":user["id"]})
+        if jobs: asyncio.create_task(process_run(jobs[0],user["token"]))
+        return {"run":run,"queued_cases":len(cases),"models":len(model_ids),"execution":"started"}
     except DBError as e: db_error(e)
 
 @app.get("/v1/runs")
@@ -266,15 +267,15 @@ async def parse_document(file:UploadFile=File(...),user=Depends(current_user)):
         if r.status_code>=400: raise HTTPException(502,"Nemotron parsing request failed.")
         return r.json()
 
-async def process_run(job:dict):
+async def process_run(job:dict, token:str|None=None):
     run_id=job["run_id"]
     try:
-        runs=await rest("GET","evaluation_runs",admin=True,params={"select":"*","id":f"eq.{run_id}","limit":"1"})
+        runs=await rest("GET","evaluation_runs",token=token,params={"select":"*","id":f"eq.{run_id}","limit":"1"})
         if not runs: raise RuntimeError("Evaluation run missing.")
         run=runs[0]; cfg=run.get("config") or {}; mids=cfg.get("model_config_ids",[])
-        models=await rest("GET","model_configs",admin=True,params={"select":"*","id":f"in.({','.join(mids)})","is_enabled":"eq.true","order":"id.asc"})
-        cases=await rest("GET","evaluation_cases",admin=True,params={"select":"*","run_id":f"eq.{run_id}","order":"case_index.asc"})
-        await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"running","started_at":datetime.now(timezone.utc).isoformat()})
+        models=await rest("GET","model_configs",token=token,params={"select":"*","id":f"in.({','.join(mids)})","is_enabled":"eq.true","order":"id.asc"})
+        cases=await rest("GET","evaluation_cases",token=token,params={"select":"*","run_id":f"eq.{run_id}","order":"case_index.asc"})
+        await rest("PATCH","evaluation_runs",token=token,params={"id":f"eq.{run_id}"},body={"status":"running","started_at":datetime.now(timezone.utc).isoformat()})
         done=0
         for case in cases:
             responses=[]
@@ -289,7 +290,7 @@ async def process_run(job:dict):
                 except Exception as e:
                     logger.warning("Provider failure for run %s: %s",run_id,type(e).__name__)
                     row={"evaluation_case_id":case["id"],"model_config_id":model["id"],"status":"error","error_message":"Provider call failed."}
-                responses.extend(await rest("POST","model_responses",admin=True,body=row))
+                responses.extend(await rest("POST","model_responses",token=token,body=row))
             good=[r for r in responses if r.get("status")=="success" and r.get("response_text")]
             if cfg.get("judge") and len(good)>=2:
                 a,b=good[:2]; swap=bool(secrets.randbits(1)); x,y=(b,a) if swap else (a,b)
@@ -299,7 +300,7 @@ async def process_run(job:dict):
                     d=json.loads(j["content"].strip().removeprefix("```json").removesuffix("```").strip()); w=d["winner"].lower()
                     if w not in {"x","y","tie","neither"}: raise ValueError()
                     winner={"x":"b" if swap else "a","y":"a" if swap else "b","tie":"tie","neither":"neither"}[w]
-                    await rest("POST","pairwise_judge_decisions",admin=True,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"response_a_id":a["id"],"response_b_id":b["id"],"judge_model":j["model"],"winner":winner,"rationale":str(d.get("rationale",""))[:5000],"scores":d.get("scores",{})})
+                    await rest("POST","pairwise_judge_decisions",token=token,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"response_a_id":a["id"],"response_b_id":b["id"],"judge_model":j["model"],"winner":winner,"rationale":str(d.get("rationale",""))[:5000],"scores":d.get("scores",{})})
                     raw_scores=d.get("scores") or {}
                     score_x=raw_scores.get("X",raw_scores.get("x")); score_y=raw_scores.get("Y",raw_scores.get("y"))
                     score_a,score_b=(score_y,score_x) if swap else (score_x,score_y)
@@ -309,14 +310,14 @@ async def process_run(job:dict):
                             numeric=float(score)
                             if 1 <= numeric <= 5: score_rows.append({"response_id":response_id,"judge_model":j["model"],"overall_score":numeric,"labels":{"dimension":"pairwise_overall"}})
                         except (TypeError,ValueError): pass
-                    if score_rows: await rest("POST","judge_scores",admin=True,body=score_rows)
+                    if score_rows: await rest("POST","judge_scores",token=token,body=score_rows)
                 except Exception: logger.warning("Pairwise judge failed for case %s",case["id"])
-            await rest("POST","annotation_tasks",admin=True,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"created_by":run["created_by"]})
+            await rest("POST","annotation_tasks",token=token,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"created_by":run["created_by"]})
             done+=1
-            await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"completed_cases":done})
-        await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"completed","completed_at":datetime.now(timezone.utc).isoformat()})
-        await rest("PATCH","evaluation_jobs",admin=True,params={"id":f"eq.{job['id']}"},body={"status":"completed","finished_at":"now()"})
+            await rest("PATCH","evaluation_runs",token=token,params={"id":f"eq.{run_id}"},body={"completed_cases":done})
+        await rest("PATCH","evaluation_runs",token=token,params={"id":f"eq.{run_id}"},body={"status":"completed","completed_at":datetime.now(timezone.utc).isoformat()})
+        await rest("PATCH","evaluation_jobs",token=token,params={"id":f"eq.{job['id']}"},body={"status":"completed","finished_at":datetime.now(timezone.utc).isoformat()})
     except Exception:
         logger.exception("Evaluation run %s failed",run_id)
-        await rest("PATCH","evaluation_runs",admin=True,params={"id":f"eq.{run_id}"},body={"status":"failed","error_message":"Evaluation worker failed.","completed_at":datetime.now(timezone.utc).isoformat()})
-        await rest("PATCH","evaluation_jobs",admin=True,params={"id":f"eq.{job['id']}"},body={"status":"failed","last_error":"Evaluation worker failed.","finished_at":"now()"})
+        await rest("PATCH","evaluation_runs",token=token,params={"id":f"eq.{run_id}"},body={"status":"failed","error_message":"Evaluation worker failed.","completed_at":datetime.now(timezone.utc).isoformat()})
+        await rest("PATCH","evaluation_jobs",token=token,params={"id":f"eq.{job['id']}"},body={"status":"failed","last_error":"Evaluation worker failed.","finished_at":datetime.now(timezone.utc).isoformat()})
