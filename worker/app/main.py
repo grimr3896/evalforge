@@ -189,8 +189,9 @@ async def next_annotation(workspace_id:str,user=Depends(current_user)):
 @app.get("/v1/analytics/kappa")
 async def kappa(workspace_id:str,user=Depends(current_user)):
     try:
-        pairs=await rest("GET","preference_pairs",token=user["token"],params={"select":"annotation_task_id,winner","order":"created_at.asc","limit":"5000"})
         tasks=await rest("GET","annotation_tasks",token=user["token"],params={"select":"id,evaluation_case_id","workspace_id":f"eq.{workspace_id}","limit":"5000"})
+        task_ids=[t["id"] for t in tasks]
+        pairs=await rest("GET","preference_pairs",token=user["token"],params={"select":"annotation_task_id,winner","annotation_task_id":f"in.({','.join(task_ids)})","order":"created_at.asc","limit":"5000"}) if task_ids else []
         decisions=await rest("GET","pairwise_judge_decisions",token=user["token"],params={"select":"evaluation_case_id,winner","workspace_id":f"eq.{workspace_id}","limit":"5000"})
         task_case={t["id"]:t["evaluation_case_id"] for t in tasks}; ai={d["evaluation_case_id"]:d["winner"] for d in decisions}
         human=[]; judge=[]
