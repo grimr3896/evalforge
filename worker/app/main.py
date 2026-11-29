@@ -271,6 +271,7 @@ async def parse_document(file:UploadFile=File(...),user=Depends(current_user)):
 async def process_run(job:dict, token:str|None=None):
     run_id=job["run_id"]
     try:
+        await rest("PATCH","evaluation_jobs",token=token,admin=token is None,params={"id":f"eq.{job['id']}"},body={"status":"processing","claimed_at":datetime.now(timezone.utc).isoformat(),"attempts":int(job.get("attempts") or 0)+1})
         runs=await rest("GET","evaluation_runs",token=token,admin=token is None,params={"select":"*","id":f"eq.{run_id}","limit":"1"})
         if not runs: raise RuntimeError("Evaluation run missing.")
         run=runs[0]; cfg=run.get("config") or {}; mids=cfg.get("model_config_ids",[])
