@@ -1,4 +1,4 @@
-import asyncio, csv, io, json, logging, re, secrets
+import asyncio, csv, io, json, logging, re, secrets, os
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -161,7 +161,11 @@ async def annotate(body:dict,user=Depends(current_user)):
         valid_responses=await rest("GET","model_responses",token=user["token"],params={"select":"id","id":f"in.({body['response_a_id']},{body['response_b_id']})","evaluation_case_id":f"eq.{task_case}"})
         if len(valid_responses)!=2: raise HTTPException(400,"Both selected responses must belong to this annotation task.")
         randomized=bool(body.get("randomized_order",False)); winner=body["winner"]
-        row={"annotation_task_id":body["annotation_task_id"],"response_a_id":body["response_a_id"],"response_b_id":body["response_b_id"],"winner":winner,"rationale":str(body.get("rationale",""))[:5000],"annotator_id":user["id"],"randomized_order":randomized}
+        response_a_id=body["response_a_id"]; response_b_id=body["response_b_id"]
+        if body.get("display_order_randomized") and randomized:
+            response_a_id,response_b_id=response_b_id,response_a_id
+            winner={"a":"b","b":"a","tie":"tie","neither":"neither"}[winner]
+        row={"annotation_task_id":body["annotation_task_id"],"response_a_id":response_a_id,"response_b_id":response_b_id,"winner":winner,"rationale":str(body.get("rationale",""))[:5000],"annotator_id":user["id"],"randomized_order":randomized}
         saved=await rest("POST","preference_pairs",token=user["token"],body=row)
         await rest("PATCH","annotation_tasks",token=user["token"],params={"id":f"eq.{body['annotation_task_id']}"},body={"status":"completed"})
         return saved[0]
@@ -225,19 +229,40 @@ async def pairwise_judge(body:JudgeRequest,user=Depends(current_user)):
 @app.post("/v1/pii/redact")
 async def redact_pii(body:dict,user=Depends(current_user)):
     text_in=str(body.get("text",""))
-    if len(text_in)>100000: raise HTTPException(413,"Text is too large.")
-    clean=re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}","[EMAIL]",text_in)
-    clean=re.sub(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)","[PHONE]",clean)
-    return {"redacted_text":clean,"method":"local-regex-baseline","gliner_configured":bool(settings.nvidia_gliner2_pii_api_key and settings.nvidia_gliner2_pii_base_url)}
+    if len(text_in)>16000: raise HTTPException(413,"Text is too large for the GLiNER endpoint (16,000 characters).")
+    if settings.nvidia_gliner2_pii_api_key and settings.nvidia_gliner2_pii_base_url:
+        try:
+            labels=["person","full_name","first_name","middle_name","last_name","date_of_birth","email","phone_number","address","street_address","city","state_or_region","postal_code","country","government_id","national_id_number","passport_number","drivers_license_number","license_number","tax_id","tax_number","bank_account","account_number","routing_number","iban","payment_card","card_number","card_expiry","card_cvv","username","ip_address","account_id","sensitive_account_id","password","secret","api_key","access_token","recovery_code","sensitive_date","document_date","expiration_date","transaction_date"]
+            import httpx
+            async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
+                response=await client.post(settings.nvidia_gliner2_pii_base_url,headers={"Authorization":f"Bearer {settings.nvidia_gliner2_pii_api_key}","Content-Type":"application/json"},json={"model":"fastino/gliner2-pii","messages":[{"role":"user","content":text_in}],"labels":labels,"threshold":0.35,"flat_ner":False})
+                response.raise_for_status()
+            content=response.json()["choices"][0]["message"]["content"]
+            extraction=json.loads(content) if isinstance(content,str) else content
+            spans=extraction.get("entities",extraction.get("spans",[])) if isinstance(extraction,dict) else []
+            clean=text_in
+            valid=[]
+            for span in spans:
+                start,end=int(span.get("start",-1)),int(span.get("end",-1))
+                if 0<=start<end<=len(text_in): valid.append((start,end,str(span.get("label","PII")).upper()))
+            for start,end,label in sorted(valid,reverse=True):
+                clean=clean[:start]+f"[{label}]"+clean[end:]
+            return {"redacted_text":clean,"method":"gliner2-pii","entities_redacted":len(valid)}
+        except Exception:
+            logger.warning("GLiNER PII request failed; using local fallback.")
+    clean=re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}","[EMAIL]",text_in)
+    clean=re.sub(r"(?<!\\w)(?:\\+?\\d[\\d\\s().-]{7,}\\d)(?!\\w)","[PHONE]",clean)
+    return {"redacted_text":clean,"method":"local-regex-fallback","entities_redacted":int(clean!=text_in)}
 
 @app.post("/v1/parse/document")
 async def parse_document(file:UploadFile=File(...),user=Depends(current_user)):
-    if not settings.nvidia_nemotron_parse_api_key or not settings.nvidia_nemotron_parse_base_url: raise HTTPException(503,"Configure the Nemotron parsing endpoint URL in Railway before using document parsing.")
+    if not settings.nvidia_nemotron_parse_api_key or not settings.nvidia_nemotron_parse_base_url: raise HTTPException(503,"Nemotron Parse is not configured.")
+    if file.content_type not in {"image/png","image/jpeg","image/jpg"}: raise HTTPException(415,"Nemotron 3.5 Parse endpoint accepts one PNG or JPEG page image. Render PDF pages to images first.")
     raw=await file.read(10*1024*1024+1)
-    if len(raw)>10*1024*1024: raise HTTPException(413,"File exceeds 10 MB.")
+    if len(raw)>10*1024*1024: raise HTTPException(413,"Image exceeds 10 MB.")
     import httpx
     async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
-        r=await client.post(settings.nvidia_nemotron_parse_base_url,headers={"Authorization":f"Bearer {settings.nvidia_nemotron_parse_api_key}"},files={"file":(file.filename or "document",raw,file.content_type or "application/octet-stream")})
+        r=await client.post(settings.nvidia_nemotron_parse_base_url,headers={"Authorization":f"Bearer {settings.nvidia_nemotron_parse_api_key}","Accept":"application/json"},files={"document":(file.filename or "page.jpg",raw,file.content_type)})
         if r.status_code>=400: raise HTTPException(502,"Nemotron parsing request failed.")
         return r.json()
 
@@ -256,7 +281,7 @@ async def process_run(job:dict):
             for model in models:
                 try:
                     p=(model.get("provider") or "").lower()
-                    result=await generate(p,model.get("model_id"),[{"role":"user","content":case["prompt"]}],float((model.get("parameters") or {}).get("temperature",0.2)),int((model.get("parameters") or {}).get("max_tokens",1024)))
+                    result=await generate(p,model.get("model_id"),[{"role":"user","content":case["prompt"]}],float((model.get("parameters") or {}).get("temperature",0.2)),int((model.get("parameters") or {}).get("max_tokens",1024)),base_url=model.get("base_url"),api_key=os.getenv(model.get("api_key_env") or "") or None)
                     cost=None
                     if result.get("prompt_tokens") is not None and model.get("input_usd_per_million") is not None and model.get("output_usd_per_million") is not None:
                         cost=(result["prompt_tokens"]*float(model["input_usd_per_million"])+int(result.get("completion_tokens") or 0)*float(model["output_usd_per_million"]))/1_000_000
