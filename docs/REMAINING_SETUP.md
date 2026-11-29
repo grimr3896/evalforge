@@ -1,45 +1,54 @@
-# EvalForge production setup and feature boundaries
+# Production setup and acceptance checklist
 
-## Connected infrastructure
-- Supabase project with workspace, dataset, model, evaluation, annotation and job tables.
-- Railway worker service connected to this GitHub repository.
-- Vercel project has a production build sourced from the repository's `web` directory.
-- GitHub Actions CI runs backend tests and frontend build.
+## Already provisioned
+- Supabase database with workspace, dataset, model, run, annotation and job tables, RLS, private dataset storage and indexed job queries.
+- Railway service `evalforge-worker`, linked to this repository and deployed from `worker/Dockerfile`.
+- Vercel project `evalforge`, using the `web` root directory and Vite build.
+- GitHub Actions CI for worker tests and frontend build.
+- Importable n8n health and run-monitor workflow JSON.
 
 ## Required Railway variables
 - `SUPABASE_URL=https://mdavbdhjgrobpolmnmdt.supabase.co`
-- `SUPABASE_ANON_KEY` (publishable key; already configured)
-- `SUPABASE_SERVICE_ROLE_KEY` (server-only secret; required for the durable worker queue)
-- `MINIMAX_API_KEY`, `GLM_API_KEY` (already present in the Railway environment)
-- `ALLOWED_ORIGINS=https://evalforge-five.vercel.app`
+- `SUPABASE_ANON_KEY` — publishable key (already configured).
+- `SUPABASE_SERVICE_ROLE_KEY` — server-only secret. This is the one remaining infrastructure secret needed to let the worker claim durable queued jobs and persist results.
+- `MINIMAX_API_KEY` and `GLM_API_KEY` (already configured).
+- `NVIDIA_GLINER2_PII_API_KEY` and `NVIDIA_NEMOTRON_PARSE_API_KEY` (already configured).
+- `ALLOWED_ORIGINS=https://evalforge-five.vercel.app`.
+
+Never put the service-role key in Vercel, GitHub, browser code or n8n exports.
 
 ## Required Vercel variables
-- `VITE_SUPABASE_URL`
-- `VITE_SUPABASE_ANON_KEY`
+- `VITE_SUPABASE_URL=https://mdavbdhjgrobpolmnmdt.supabase.co`
+- `VITE_SUPABASE_ANON_KEY` — publishable key (already configured).
 - `VITE_API_URL=https://evalforge-worker-production.up.railway.app`
 
-## Provider-specific caveats
-- Verify provider model IDs and API URLs before running paid evaluations.
-- GLiNER2 and Nemotron Parse API credentials do not identify the actual NIM endpoint URL. Set `NVIDIA_GLINER2_PII_BASE_URL` and `NVIDIA_NEMOTRON_PARSE_BASE_URL` from the NVIDIA NIM deployment you intend to use.
-- The current PII endpoint uses a basic local email/phone regex fallback. It is not equivalent to GLiNER2 entity recognition.
-- Costs are estimated only when per-million input and output token prices are set on each model record. Missing rates mean unknown cost, not zero.
+## Model integrations
+- MiniMax defaults to `MiniMax-M3.1-Flash` using the OpenAI-compatible chat completions route.
+- GLM defaults to `glm-5.3-flash`.
+- Custom OpenAI-compatible providers can use per-model `base_url` and `api_key_env`.
+- GLiNER2 PII calls the NVIDIA endpoint `https://integrate.api.nvidia.com/v1/chat/completions`; it extracts spans and the worker masks those spans. A local email/phone regex fallback is used if the hosted request fails.
+- Nemotron 3.5 Parse calls `https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-parse/parse`. The hosted endpoint accepts a single PNG/JPEG page image; PDF pages must be rendered to images first.
 
-## Implemented in this repository
-- Supabase email/password authentication and workspace selection.
-- CSV, JSON and JSONL dataset import (10 MB / 5,000 row caps).
-- Model registry without browser-side API secrets.
-- Evaluation run creation and durable job queue integration.
-- Worker model invocation, response persistence, latency and token capture.
-- Blind AI pairwise judge decisions.
-- Automatic annotation-task creation and human preference capture.
-- Cohen's kappa for matched human/AI labels.
-- Preference-pair JSONL export.
-- Dashboard UI, run detail, model and dataset management.
-- n8n workflow exports and CI.
+Provider IDs, API key types, model access and quotas must be checked against the actual provider account before production evaluation.
 
-## Remaining production acceptance gates
-1. Add the Supabase service-role/secret key to Railway Variables. It must never be exposed to Vercel or committed to Git.
-2. Complete one authenticated test account, create a workspace, upload a dataset, register two models and run a small test.
-3. Verify the chosen model IDs against the current provider account docs and quotas.
-4. Configure the NVIDIA NIM endpoint URLs before enabling hosted GLiNER2 or Nemotron Parse.
-5. Add operational rate limits, audit events, billing/usage controls and alerts before opening registration to the public.
+## Implemented
+- Supabase email/password authentication and workspace management.
+- CSV, JSON and JSONL dataset ingestion (10 MB and 5,000 row limits).
+- Model registry with server-side provider credentials.
+- Durable queued evaluations, job claim and stale-lease recovery.
+- Model response persistence, latency, token usage and optional per-model cost estimation.
+- Blind randomized AI pairwise judge decisions and numeric scores.
+- Automatic human annotation task creation, side-by-side review and preference capture.
+- Cohen's kappa for matched categorical human/AI labels.
+- Workspace-scoped JSONL preference export.
+- Analytics views with invoker RLS and corrected aggregate calculations.
+- n8n monitoring workflow exports and GitHub Actions CI.
+
+## Final acceptance checks
+1. Add `SUPABASE_SERVICE_ROLE_KEY` in Railway Variables, then redeploy.
+2. Register a user in the deployed app and confirm email if Supabase requires it.
+3. Create a workspace, upload a small dataset, register two models and queue a one- or two-row evaluation.
+4. Confirm the worker completes the run and creates annotation tasks.
+5. Submit one human preference and verify the JSONL export and Cohen's kappa endpoint.
+6. Set per-model input/output USD per-million token rates before relying on cost reporting.
+7. Add operational rate limits, audit events, usage quotas and alert delivery before public launch.
