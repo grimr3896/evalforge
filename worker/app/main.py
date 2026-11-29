@@ -220,8 +220,8 @@ async def pairwise_judge(body:JudgeRequest,user=Depends(current_user)):
 async def redact_pii(body:dict,user=Depends(current_user)):
     text_in=str(body.get("text",""))
     if len(text_in)>100000: raise HTTPException(413,"Text is too large.")
-    clean=re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}","[EMAIL]",text_in)
-    clean=re.sub(r"(?<!\\w)(?:\\+?\\d[\\d\\s().-]{7,}\\d)(?!\\w)","[PHONE]",clean)
+    clean=re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}","[EMAIL]",text_in)
+    clean=re.sub(r"(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)","[PHONE]",clean)
     return {"redacted_text":clean,"method":"local-regex-baseline","gliner_configured":bool(settings.nvidia_gliner2_pii_api_key and settings.nvidia_gliner2_pii_base_url)}
 
 @app.post("/v1/parse/document")
