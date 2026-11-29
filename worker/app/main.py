@@ -271,12 +271,12 @@ async def parse_document(file:UploadFile=File(...),user=Depends(current_user)):
 async def process_run(job:dict, token:str|None=None):
     run_id=job["run_id"]
     try:
-        runs=await rest("GET","evaluation_runs",token=token,params={"select":"*","id":f"eq.{run_id}","limit":"1"})
+        runs=await rest("GET","evaluation_runs",token=token,admin=token is None,params={"select":"*","id":f"eq.{run_id}","limit":"1"})
         if not runs: raise RuntimeError("Evaluation run missing.")
         run=runs[0]; cfg=run.get("config") or {}; mids=cfg.get("model_config_ids",[])
-        models=await rest("GET","model_configs",token=token,params={"select":"*","id":f"in.({','.join(mids)})","is_enabled":"eq.true","order":"id.asc"})
-        cases=await rest("GET","evaluation_cases",token=token,params={"select":"*","run_id":f"eq.{run_id}","order":"case_index.asc"})
-        await rest("PATCH","evaluation_runs",token=token,params={"id":f"eq.{run_id}"},body={"status":"running","started_at":datetime.now(timezone.utc).isoformat()})
+        models=await rest("GET","model_configs",token=token,admin=token is None,params={"select":"*","id":f"in.({','.join(mids)})","is_enabled":"eq.true","order":"id.asc"})
+        cases=await rest("GET","evaluation_cases",token=token,admin=token is None,params={"select":"*","run_id":f"eq.{run_id}","order":"case_index.asc"})
+        await rest("PATCH","evaluation_runs",token=token,admin=token is None,params={"id":f"eq.{run_id}"},body={"status":"running","started_at":datetime.now(timezone.utc).isoformat()})
         done=0
         for case in cases:
             responses=[]
@@ -291,7 +291,7 @@ async def process_run(job:dict, token:str|None=None):
                 except Exception as e:
                     logger.warning("Provider failure for run %s: %s",run_id,type(e).__name__)
                     row={"evaluation_case_id":case["id"],"model_config_id":model["id"],"status":"error","error_message":"Provider call failed."}
-                responses.extend(await rest("POST","model_responses",token=token,body=row))
+                responses.extend(await rest("POST","model_responses",token=token,admin=token is None,body=row))
             good=[r for r in responses if r.get("status")=="success" and r.get("response_text")]
             if cfg.get("judge") and len(good)>=2:
                 a,b=good[:2]; swap=bool(secrets.randbits(1)); x,y=(b,a) if swap else (a,b)
@@ -301,7 +301,7 @@ async def process_run(job:dict, token:str|None=None):
                     d=json.loads(j["content"].strip().removeprefix("```json").removesuffix("```").strip()); w=d["winner"].lower()
                     if w not in {"x","y","tie","neither"}: raise ValueError()
                     winner={"x":"b" if swap else "a","y":"a" if swap else "b","tie":"tie","neither":"neither"}[w]
-                    await rest("POST","pairwise_judge_decisions",token=token,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"response_a_id":a["id"],"response_b_id":b["id"],"judge_model":j["model"],"winner":winner,"rationale":str(d.get("rationale",""))[:5000],"scores":d.get("scores",{})})
+                    await rest("POST","pairwise_judge_decisions",token=token,admin=token is None,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"response_a_id":a["id"],"response_b_id":b["id"],"judge_model":j["model"],"winner":winner,"rationale":str(d.get("rationale",""))[:5000],"scores":d.get("scores",{})})
                     raw_scores=d.get("scores") or {}
                     score_x=raw_scores.get("X",raw_scores.get("x")); score_y=raw_scores.get("Y",raw_scores.get("y"))
                     score_a,score_b=(score_y,score_x) if swap else (score_x,score_y)
@@ -311,14 +311,14 @@ async def process_run(job:dict, token:str|None=None):
                             numeric=float(score)
                             if 1 <= numeric <= 5: score_rows.append({"response_id":response_id,"judge_model":j["model"],"overall_score":numeric,"labels":{"dimension":"pairwise_overall"}})
                         except (TypeError,ValueError): pass
-                    if score_rows: await rest("POST","judge_scores",token=token,body=score_rows)
+                    if score_rows: await rest("POST","judge_scores",token=token,admin=token is None,body=score_rows)
                 except Exception: logger.warning("Pairwise judge failed for case %s",case["id"])
-            await rest("POST","annotation_tasks",token=token,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"created_by":run["created_by"]})
+            await rest("POST","annotation_tasks",token=token,admin=token is None,body={"workspace_id":run["workspace_id"],"evaluation_case_id":case["id"],"created_by":run["created_by"]})
             done+=1
-            await rest("PATCH","evaluation_runs",token=token,params={"id":f"eq.{run_id}"},body={"completed_cases":done})
-        await rest("PATCH","evaluation_runs",token=token,params={"id":f"eq.{run_id}"},body={"status":"completed","completed_at":datetime.now(timezone.utc).isoformat()})
-        await rest("PATCH","evaluation_jobs",token=token,params={"id":f"eq.{job['id']}"},body={"status":"completed","finished_at":datetime.now(timezone.utc).isoformat()})
+            await rest("PATCH","evaluation_runs",token=token,admin=token is None,params={"id":f"eq.{run_id}"},body={"completed_cases":done})
+        await rest("PATCH","evaluation_runs",token=token,admin=token is None,params={"id":f"eq.{run_id}"},body={"status":"completed","completed_at":datetime.now(timezone.utc).isoformat()})
+        await rest("PATCH","evaluation_jobs",token=token,admin=token is None,params={"id":f"eq.{job['id']}"},body={"status":"completed","finished_at":datetime.now(timezone.utc).isoformat()})
     except Exception:
         logger.exception("Evaluation run %s failed",run_id)
-        await rest("PATCH","evaluation_runs",token=token,params={"id":f"eq.{run_id}"},body={"status":"failed","error_message":"Evaluation worker failed.","completed_at":datetime.now(timezone.utc).isoformat()})
-        await rest("PATCH","evaluation_jobs",token=token,params={"id":f"eq.{job['id']}"},body={"status":"failed","last_error":"Evaluation worker failed.","finished_at":datetime.now(timezone.utc).isoformat()})
+        await rest("PATCH","evaluation_runs",token=token,admin=token is None,params={"id":f"eq.{run_id}"},body={"status":"failed","error_message":"Evaluation worker failed.","completed_at":datetime.now(timezone.utc).isoformat()})
+        await rest("PATCH","evaluation_jobs",token=token,admin=token is None,params={"id":f"eq.{job['id']}"},body={"status":"failed","last_error":"Evaluation worker failed.","finished_at":datetime.now(timezone.utc).isoformat()})
